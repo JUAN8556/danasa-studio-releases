@@ -14,6 +14,10 @@ on:
       source_ref:
         description: "Tag o SHA del fuente privado a compilar (p.ej. v0.4.37)"
         required: true
+      skip_tests:
+        description: "Saltar Tests (SOLO si el ci-build del fuente ya está verde para este ref)"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -28,6 +32,7 @@ jobs:
           - platform: windows-latest
             args: ""
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 90
     steps:
       # Checkout del fuente PRIVADO en el ref pedido, con LFS real (modelo gte 341MB + índice
       # bíblico 96MB + pandoc macOS). El PAT (SOURCE_REPO_TOKEN) necesita Contents:read sobre
@@ -76,17 +81,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      # Caché de cargo registry + target/ (clave por plataforma y Cargo.lock): el grueso
+      # del build de release es Rust — en caliente ahorra 10-20 min por runner.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Install frontend deps
         run: npm ci
 
       # Tests antes de publicar: suite JS + smokes Rust (cargo test -p danasa-embed carga
       # el modelo real). Una release no debe publicarse si la lógica/embeddings regresan.
+      # skip_tests=true: para releases donde el ci-build del FUENTE ya está verde en este
+      # ref exacto (ahorra 9 min en macOS y ~21 en Windows). El default sigue probando.
       - name: Tests
+        if: ${{ !inputs.skip_tests }}
         run: |
           npm test
           cargo test -p danasa-engine -p danasa-embed
@@ -135,6 +150,13 @@ jobs:
           architecture: x64
       # Tolerante hacia atrás: si el `source_ref` es un tag PRE-#53 (sin el script ni el sidecar
       # en tauri.conf), se salta — ese build no requiere el sidecar y sale bien igual.
+      # Caché de los ZIP de LanguageTool que baja build-sidecar.sh (~350MB): clave por el
+      # hash del script — si cambia la receta, se re-descarga.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/languagetool
+          key: lt-cache-${{ runner.os }}-${{ hashFiles('scripts/languagetool/build-sidecar.sh') }}
+
       - name: Sidecar de LanguageTool (jlink + slim)
         shell: bash
         run: |
