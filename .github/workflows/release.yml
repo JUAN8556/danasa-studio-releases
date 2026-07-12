@@ -34,15 +34,26 @@ jobs:
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 90
     steps:
-      # Checkout del fuente PRIVADO en el ref pedido, con LFS real (modelo gte 341MB + índice
-      # bíblico 96MB + pandoc macOS). El PAT (SOURCE_REPO_TOKEN) necesita Contents:read sobre
-      # JUAN8556/DANASA-Studio. Sin lfs:true el bundle llevaría PUNTEROS y se rompe la app.
+      # Checkout del fuente PRIVADO en el ref pedido. lfs:false — los recursos grandes (modelo
+      # gte 341MB + índice bíblico 96MB) YA NO van por Git LFS (gastaba la banda LFS del mes en
+      # ~1.7 corridas y bloqueaba el OTA con «exceeded LFS budget»). Se bajan de los Release
+      # assets (banda gratis) en el paso de abajo. El PAT (SOURCE_REPO_TOKEN) necesita
+      # Contents:read sobre JUAN8556/DANASA-Studio.
+      # OJO: el source_ref DEBE ser ≥ el commit de migración (trae scripts/fetch-resources.mjs);
+      # un ref anterior con lfs:false traería PUNTEROS y no tendría el script → build roto.
       - uses: actions/checkout@v4
         with:
           repository: JUAN8556/DANASA-Studio
           ref: ${{ inputs.source_ref }}
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
-          lfs: true
+          lfs: false
+
+      # Recursos ML desde los Release assets (no LFS): modelo gte + tokenizer + índice bíblico.
+      # Filtro `src-tauri/resources` → baja SOLO esos 3 (excluye pandoc, que se re-deriva por
+      # plataforma abajo, y las wordlists de/it, que este release no usa: su sidecar es
+      # es/en/pt/fr/ca/nl). Sin ellos el bundle llevaría archivos ausentes → semántica/citador rotos.
+      - name: Recursos ML (Release assets, no LFS)
+        run: node scripts/fetch-resources.mjs src-tauri/resources
 
       # Windows: quitar el pandoc de macOS (el glob lo bundlearía y pandoc_path lo tomaría
       # antes que el .exe) y descargar pandoc.exe.
