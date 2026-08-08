@@ -111,8 +111,38 @@ jobs:
       # el modelo real). Una release no debe publicarse si la lógica/embeddings regresan.
       # skip_tests=true: para releases donde el ci-build del FUENTE ya está verde en este
       # ref exacto (ahorra 9 min en macOS y ~21 en Windows). El default sigue probando.
+      #
+      # typst CLI PINEADO (2026-08-07): el gate del ancho del wrap (wrap-width-2026-08-03)
+      # MIDE lo impreso y exige un `typst` en PATH — el runner no lo trae y el run
+      # 31234992377 cayó en macOS por eso. Se PINEA v0.15.1 (la versión con la que el
+      # composer está verificado, cabecera de test/helpers/wrap-measure.mjs) en vez de
+      # brew: que una release no dependa de lo que brew sirva ese día.
+      - name: typst CLI para el gate del ancho (macOS)
+        if: ${{ !inputs.skip_tests && runner.os == 'macOS' }}
+        run: |
+          curl -sL -o typst.tar.xz "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz"
+          mkdir -p "$RUNNER_TEMP/typst-bin"
+          tar -xJf typst.tar.xz -C "$RUNNER_TEMP/typst-bin" --strip-components=1
+          echo "$RUNNER_TEMP/typst-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/typst-bin/typst" --version
+      - name: typst CLI para el gate del ancho (Windows)
+        if: ${{ !inputs.skip_tests && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip" -OutFile typst.zip
+          Expand-Archive typst.zip -DestinationPath "$env:RUNNER_TEMP/typst-bin" -Force
+          $exe = Get-ChildItem -Path "$env:RUNNER_TEMP/typst-bin" -Recurse -Filter typst.exe | Select-Object -First 1
+          Add-Content -Path $env:GITHUB_PATH -Value $exe.DirectoryName
+          & $exe.FullName --version
+
+      # shell: bash EXPLÍCITO (2026-08-07): en Windows el default pwsh NO corta al primer
+      # error y el veredicto del paso era el del ÚLTIMO comando — en el run 31234992377
+      # `npm test` FALLÓ en Windows (el mismo gate sin typst) y el job salió VERDE porque
+      # `cargo test` pasó después. Falso verde silencioso, la enfermedad del candado de
+      # cubierta. Con bash (-e), la primera línea que falle tumba el paso en ambos SO.
       - name: Tests
         if: ${{ !inputs.skip_tests }}
+        shell: bash
         run: |
           npm test
           cargo test -p danasa-engine -p danasa-embed
