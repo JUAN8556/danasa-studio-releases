@@ -1,0 +1,172 @@
+name: Pruebas del fuente (sin compilar la app)
+
+# LA BATERÍA ENTERA, SIN PARAR EN LA PRIMERA QUE FALLA (2026-12-22).
+#
+# `release.yml` corre `npm test` como una sola cadena `&&`: la primera orden que falla la
+# corta y de las demás no se sabe nada. Al cortar la v0.6.0 eso costó una corrida por
+# hallazgo (50997391037, 51095825288). Este workflow prepara la MISMA máquina que
+# `release.yml` (mismo checkout del fuente privado, mismo pandoc, mismo typst, mismo motor en
+# macOS) y corre las órdenes de `scripts.test` UNA A UNA: apunta las que fallan, sigue, y al
+# final las lista con su error. Después corre `cargo test`, también pase lo que pase antes.
+#
+# NO compila la app, NO firma, NO crea ni toca ninguna release: solo lee. Sirve también para
+# probar una RAMA del fuente antes de mezclarla (el fuente privado no tiene CI en sus PR).
+#
+# Lo que NO cubre: en Windows las pruebas que miden contra el motor compilado no corren (lo
+# buscan sin «.exe»; ver `release.yml`), y aquí se listan al final con las demás saltadas.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Etiqueta, rama o SHA del fuente privado a probar (p.ej. v0.6.0)"
+        required: true
+      pandoc:
+        description: "Versión de pandoc con la que probar (la de release.yml si no se cambia)"
+        required: true
+        default: "3.5"
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 75
+    env:
+      PANDOC_VER: ${{ inputs.pandoc }}
+    steps:
+      # El mismo checkout que release.yml (fuente PRIVADO, sin LFS). Aquí no hace falta que el
+      # token se quede guardado en el clon: nada de lo que sigue escribe en el fuente.
+      - uses: actions/checkout@v4
+        with:
+          repository: JUAN8556/DANASA-Studio
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          lfs: false
+          persist-credentials: false
+
+      # `cargo test -p danasa-embed` carga el modelo de verdad: los mismos recursos que release.yml.
+      - name: Recursos ML (Release assets, no LFS)
+        run: node scripts/fetch-resources.mjs src-tauri/resources
+
+      - name: pandoc.exe (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Remove-Item "src-tauri/binaries/pandoc" -Force -ErrorAction SilentlyContinue
+          $ver = $env:PANDOC_VER
+          Invoke-WebRequest "https://github.com/jgm/pandoc/releases/download/$ver/pandoc-$ver-windows-x86_64.zip" -OutFile pandoc.zip
+          Expand-Archive pandoc.zip -DestinationPath pandoc_tmp -Force
+          $exe = Get-ChildItem -Path pandoc_tmp -Recurse -Filter pandoc.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Copy-Item $exe.FullName "src-tauri/binaries/pandoc.exe" -Force
+          & "src-tauri/binaries/pandoc.exe" --version | Select-Object -First 1
+
+      - name: pandoc universal (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ver="$PANDOC_VER"
+          curl -L -o pandoc-arm.zip "https://github.com/jgm/pandoc/releases/download/$ver/pandoc-$ver-arm64-macOS.zip"
+          curl -L -o pandoc-x64.zip "https://github.com/jgm/pandoc/releases/download/$ver/pandoc-$ver-x86_64-macOS.zip"
+          unzip -q -o pandoc-arm.zip
+          unzip -q -o pandoc-x64.zip
+          arm=$(find . -path "*pandoc-$ver-arm64*" -name pandoc -type f | head -1)
+          x64=$(find . -path "*pandoc-$ver-x86_64*" -name pandoc -type f | head -1)
+          mkdir -p src-tauri/binaries
+          lipo -create "$arm" "$x64" -output src-tauri/binaries/pandoc
+          chmod +x src-tauri/binaries/pandoc
+          rm -f src-tauri/binaries/pandoc.exe
+          file src-tauri/binaries/pandoc | grep -q "universal binary with 2 architectures" || (echo "pandoc NO es universal" && exit 1)
+          src-tauri/binaries/pandoc --version | head -1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Install frontend deps
+        run: npm ci
+
+      # typst CLI PINEADO, como en release.yml (v0.15.1).
+      - name: typst CLI para el gate del ancho (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -sL -o typst.tar.xz "https://github.com/typst/typst/releases/download/v0.15.1/typst-aarch64-apple-darwin.tar.xz"
+          mkdir -p "$RUNNER_TEMP/typst-bin"
+          tar -xJf typst.tar.xz -C "$RUNNER_TEMP/typst-bin" --strip-components=1
+          echo "$RUNNER_TEMP/typst-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/typst-bin/typst" --version
+      - name: typst CLI para el gate del ancho (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip" -OutFile typst.zip
+          Expand-Archive typst.zip -DestinationPath "$env:RUNNER_TEMP/typst-bin" -Force
+          $exe = Get-ChildItem -Path "$env:RUNNER_TEMP/typst-bin" -Recurse -Filter typst.exe | Select-Object -First 1
+          Add-Content -Path $env:GITHUB_PATH -Value $exe.DirectoryName
+          & $exe.FullName --version
+
+      # El motor con el que mide «forma», como en release.yml: solo en macOS.
+      - name: Motor para las pruebas de forma (macOS)
+        if: runner.os == 'macOS'
+        run: cargo build --release -p danasa-engine --bins --example forma_volcado
+
+      # Cada orden de `scripts.test` en su propio bash (-e -o pipefail), con node_modules/.bin
+      # en el PATH como hace npm y sin entrada estándar (para que ninguna se coma la lista).
+      # La renuncia de Windows es la de release.yml. El paso sale en rojo si alguna falló.
+      - name: Las órdenes de npm test, una a una
+        shell: bash
+        env:
+          DANASA_WRAP_MEASURE_OPTIONAL: ${{ runner.os == 'Windows' && '1' || '' }}
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          T="$(mktemp -d)"
+          node -e "require('./package.json').scripts.test.split('&&').map((s) => s.trim()).filter(Boolean).forEach((s) => console.log(s))" > "$T/ordenes.txt"
+          N=$(wc -l < "$T/ordenes.txt" | tr -d ' ')
+          echo "npm test son $N órdenes · $RUNNER_OS · pandoc $PANDOC_VER"
+          i=0
+          FALLAN=""
+          while IFS= read -r ORDEN; do
+            i=$((i + 1))
+            if bash -e -o pipefail -c "$ORDEN" > "$T/$i.log" 2>&1 < /dev/null; then
+              echo "ok $i/$N · $ORDEN"
+            else
+              echo "FALLA $i/$N (salida $?) · $ORDEN"
+              FALLAN="$FALLAN $i"
+            fi
+          done < "$T/ordenes.txt"
+          echo
+          echo "==================== LO QUE SE SALTÓ ($RUNNER_OS)"
+          cat "$T"/*.log | grep -E "↷|# skipped [1-9]|\(saltad[oa]" | sort | uniq -c | sort -rn | head -80 || true
+          echo
+          echo "==================== RESUMEN ($RUNNER_OS, pandoc $PANDOC_VER)"
+          if [ -z "$FALLAN" ]; then
+            echo "Las $N órdenes de npm test pasan."
+            exit 0
+          fi
+          echo "FALLAN$FALLAN (de $N)"
+          for i in $FALLAN; do
+            echo
+            echo "------------------------------------------------------------"
+            echo "ORDEN $i: $(sed -n "${i}p" "$T/ordenes.txt")"
+            grep -n -E -A 16 "^ *not ok |^ *(✗|×|FAIL) " "$T/$i.log" | head -220 || true
+            echo "--- sus últimas líneas:"
+            tail -30 "$T/$i.log"
+          done
+          exit 1
+
+      - name: cargo test (motor y embeddings)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test -p danasa-engine -p danasa-embed
