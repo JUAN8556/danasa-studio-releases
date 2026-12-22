@@ -50,10 +50,17 @@ jobs:
 
       # Recursos ML desde los Release assets (no LFS): modelo gte + tokenizer + índice bíblico.
       # Filtro `src-tauri/resources` → baja SOLO esos 3 (excluye pandoc, que se re-deriva por
-      # plataforma abajo, y las wordlists de/it, que este release no usa: su sidecar es
-      # es/en/pt/fr/ca/nl). Sin ellos el bundle llevaría archivos ausentes → semántica/citador rotos.
+      # plataforma abajo). Sin ellos el bundle llevaría archivos ausentes → semántica/citador rotos.
       - name: Recursos ML (Release assets, no LFS)
         run: node scripts/fetch-resources.mjs src-tauri/resources
+
+      # LAS LISTAS DE PALABRAS DE ALEMÁN E ITALIANO del corrector (2026-12-22, decisión de Jano).
+      # Hasta la 0.5.0 no se bajaban, porque aquí el corrector se montaba con seis idiomas
+      # mientras la app pedía ocho desde julio (ver el paso del sidecar, más abajo). Paso aparte
+      # y no una segunda línea del anterior: en Windows (pwsh) el fallo de la primera orden de
+      # un paso no lo corta.
+      - name: Listas de palabras del corrector, alemán e italiano (Release assets, no LFS)
+        run: node scripts/fetch-resources.mjs dict-sources
 
       # PANDOC 3.10 (2026-12-22, decisión de Jano): hasta la 0.5.0 aquí se fijaba el 3.5, y el
       # fuente se desarrolla y se prueba desde julio con el 3.10 (src-tauri/binaries/pandoc, que
@@ -237,13 +244,34 @@ jobs:
           path: .cache/languagetool
           key: lt-cache-${{ runner.os }}-${{ hashFiles('scripts/languagetool/build-sidecar.sh') }}
 
+      # LOS IDIOMAS SON LOS DEL FUENTE (2026-12-22, decisión de Jano): se llama al guion SIN
+      # lista y monta los que él trae por defecto. Hasta la 0.5.0 aquí iban seis escritos a mano
+      # («es en pt fr ca nl») mientras el guion y la app pedían ocho desde el 1-jul-2026: las
+      # versiones publicadas salieron sin alemán ni italiano y nada lo avisó, porque la app calla
+      # el fallo del corrector y se queda con su revisión tipográfica.
       - name: Sidecar de LanguageTool (jlink + slim)
         shell: bash
         run: |
           if [ -f scripts/languagetool/build-sidecar.sh ]; then
-            bash scripts/languagetool/build-sidecar.sh es en pt fr ca nl
+            bash scripts/languagetool/build-sidecar.sh
           else
             echo "Este ref no trae build-sidecar.sh (fuente pre-#53) -> sin sidecar, OK"
+          fi
+
+      # LA GUARDA de lo anterior: el corrector recién montado tiene que contestar en TODOS los
+      # idiomas que la app pide (los lee de LT_VARIANT, src/ai/spellGrammar.js), cazando una
+      # falta y dejando pasar una frase bien escrita en cada uno, arrancado con las mismas
+      # opciones que la app. Fue esta comprobación la que encontró que el diccionario italiano
+      # de julio marcaba «è» como falta. Vive en ESTE repo (scripts/), no en el fuente, y se baja
+      # fuera del árbol que se empaqueta. El mismo paso, suelto y sin compilar la app: corrector.yml.
+      - name: El corrector contesta en los idiomas que la app pide
+        shell: bash
+        run: |
+          if [ -f scripts/languagetool/build-sidecar.sh ]; then
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/scripts/comprueba-corrector.mjs" -o "$RUNNER_TEMP/comprueba-corrector.mjs"
+            node "$RUNNER_TEMP/comprueba-corrector.mjs" .
+          else
+            echo "Este ref no trae el corrector (fuente pre-#53) -> nada que comprobar"
           fi
 
       - uses: tauri-apps/tauri-action@v0
