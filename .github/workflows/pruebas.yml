@@ -144,14 +144,25 @@ jobs:
           node -e "require('./package.json').scripts.test.split('&&').map((s) => s.trim()).filter(Boolean).forEach((s) => console.log(s))" > "$T/ordenes.txt"
           N=$(wc -l < "$T/ordenes.txt" | tr -d ' ')
           echo "npm test son $N órdenes · $RUNNER_OS · pandoc $PANDOC_VER"
+          # Un tope por orden: una prueba que se cuelga (pasó en Windows con forma-t4c, 20 minutos) no se lleva la pasada.
+          TOPE="${TOPE_POR_ORDEN:-900}"
+          con_tope() {
+            if [ -x /usr/bin/timeout ]; then /usr/bin/timeout -k 15 "$TOPE" "$@"; else perl -e 'alarm shift; exec @ARGV' "$TOPE" "$@"; fi
+          }
           i=0
           FALLAN=""
           while IFS= read -r ORDEN; do
             i=$((i + 1))
-            if bash -e -o pipefail -c "$ORDEN" > "$T/$i.log" 2>&1 < /dev/null; then
+            if con_tope bash -e -o pipefail -c "$ORDEN" > "$T/$i.log" 2>&1 < /dev/null; then
               echo "ok $i/$N · $ORDEN"
             else
-              echo "FALLA $i/$N (salida $?) · $ORDEN"
+              S=$?
+              if [ "$S" = 124 ] || [ "$S" = 137 ] || [ "$S" = 142 ]; then
+                echo "COLGADA $i/$N (más de $TOPE s, salida $S) · $ORDEN"
+                if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //T //IM node.exe > /dev/null 2>&1 || true; fi
+              else
+                echo "FALLA $i/$N (salida $S) · $ORDEN"
+              fi
               FALLAN="$FALLAN $i"
             fi
           done < "$T/ordenes.txt"
