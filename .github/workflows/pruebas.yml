@@ -25,6 +25,15 @@ on:
         description: "Versión de pandoc con la que probar (la de release.yml si no se cambia)"
         required: true
         default: "3.10"
+      sistemas:
+        description: "En qué sistemas"
+        type: choice
+        options: ["los dos", "windows", "macos"]
+        default: "los dos"
+      cargo:
+        description: "Correr también cargo test (tarda: quítalo para una vuelta rápida de las de npm test)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -34,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [macos-latest, windows-latest]
+        platform: ${{ fromJSON(inputs.sistemas == 'windows' && '["windows-latest"]' || inputs.sistemas == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 75
     env:
@@ -148,7 +157,11 @@ jobs:
           done < "$T/ordenes.txt"
           echo
           echo "==================== LO QUE SE SALTÓ ($RUNNER_OS)"
-          cat "$T"/*.log | grep -E "↷|# skipped [1-9]|\(saltad[oa]" | sort | uniq -c | sort -rn | head -80 || true
+          i=0
+          while [ "$i" -lt "$N" ]; do
+            i=$((i + 1))
+            grep -E "# SKIP|↷|\(saltad[oa]" "$T/$i.log" | sed -E "s/^ +//" | awk '!v[$0]++' | head -12 | sed "s/^/  orden $i · /" || true
+          done
           echo
           echo "==================== RESUMEN ($RUNNER_OS, pandoc $PANDOC_VER)"
           if [ -z "$FALLAN" ]; then
@@ -167,6 +180,6 @@ jobs:
           exit 1
 
       - name: cargo test (motor y embeddings)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.cargo }}
         shell: bash
         run: cargo test -p danasa-engine -p danasa-embed
