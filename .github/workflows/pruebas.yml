@@ -24,7 +24,7 @@ on:
       pandoc:
         description: "Versión de pandoc con la que probar (la de release.yml si no se cambia)"
         required: true
-        default: "3.5"
+        default: "3.10"
 
 permissions:
   contents: read
