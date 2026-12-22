@@ -55,6 +55,13 @@ jobs:
       - name: Recursos ML (Release assets, no LFS)
         run: node scripts/fetch-resources.mjs src-tauri/resources
 
+      # PANDOC 3.10 (2026-12-22, decisión de Jano): hasta la 0.5.0 aquí se fijaba el 3.5, y el
+      # fuente se desarrolla y se prueba desde julio con el 3.10 (src-tauri/binaries/pandoc, que
+      # git ignora): lo publicado no era lo probado. Medido con el mismo libro: el 3.5 hace el
+      # EPUB sin el <meta name="cover"> de EPUB 2 (test/epub-portada lo exige y el run
+      # 51095825288 cayó ahí en macOS) y le fija un fondo de página; el 3.10 no. Si se cambia,
+      # se cambia en los DOS pasos de abajo y en el `pandoc` por defecto de pruebas.yml.
+      #
       # Windows: quitar el pandoc de macOS (el glob lo bundlearía y pandoc_path lo tomaría
       # antes que el .exe) y descargar pandoc.exe.
       - name: pandoc.exe (Windows)
@@ -62,7 +69,7 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item "src-tauri/binaries/pandoc" -Force -ErrorAction SilentlyContinue
-          $ver = "3.5"
+          $ver = "3.10"
           Invoke-WebRequest "https://github.com/jgm/pandoc/releases/download/$ver/pandoc-$ver-windows-x86_64.zip" -OutFile pandoc.zip
           Expand-Archive pandoc.zip -DestinationPath pandoc_tmp -Force
           $exe = Get-ChildItem -Path pandoc_tmp -Recurse -Filter pandoc.exe | Select-Object -First 1
@@ -75,7 +82,7 @@ jobs:
       - name: pandoc universal (macOS)
         if: runner.os == 'macOS'
         run: |
-          ver=3.5
+          ver=3.10
           curl -L -o pandoc-arm.zip "https://github.com/jgm/pandoc/releases/download/$ver/pandoc-$ver-arm64-macOS.zip"
           curl -L -o pandoc-x64.zip "https://github.com/jgm/pandoc/releases/download/$ver/pandoc-$ver-x86_64-macOS.zip"
           unzip -q -o pandoc-arm.zip
