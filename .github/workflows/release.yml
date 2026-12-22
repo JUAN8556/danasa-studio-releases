@@ -135,16 +135,48 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value $exe.DirectoryName
           & $exe.FullName --version
 
+      # EL MOTOR PARA LAS PRUEBAS DE «FORMA» (2026-12-22). Desde que «forma» entró en main la
+      # batería MIDE contra el motor compilado: preview-drag exige
+      # target/release/examples/forma_volcado (sin él FALLA a propósito: «hace falta el motor»),
+      # y otros diez ficheros piden ese ejemplo o target/release/danasa-engine y sin ellos se
+      # SALTAN sin decir nada. El run 50997391037 (v0.6.0) cayó en macOS por lo primero. Se
+      # compila aquí, antes de «Tests», y solo en macOS: las pruebas buscan esas rutas sin
+      # «.exe», así que en Windows no los hallarían ni compilados (allí, abajo, la renuncia).
+      - name: Motor para las pruebas de forma (macOS)
+        if: ${{ !inputs.skip_tests && runner.os == 'macOS' }}
+        run: cargo build --release -p danasa-engine --bins --example forma_volcado
+
       # shell: bash EXPLÍCITO (2026-08-07): en Windows el default pwsh NO corta al primer
       # error y el veredicto del paso era el del ÚLTIMO comando — en el run 31234992377
       # `npm test` FALLÓ en Windows (el mismo gate sin typst) y el job salió VERDE porque
       # `cargo test` pasó después. Falso verde silencioso, la enfermedad del candado de
       # cubierta. Con bash (-e), la primera línea que falle tumba el paso en ambos SO.
+      # WINDOWS (2026-12-22), dos cosas:
+      # · La orden `test` de package.json pasó de 8191 caracteres (10.706, 177 órdenes) y
+      #   `npm test` la lanza por cmd.exe, que corta ahí: «The command line is too long.», sin
+      #   correr ni una prueba (run 50997391037). En Windows la MISMA cadena se escribe a un
+      #   fichero y la corre bash, que no tiene ese límite, con node_modules/.bin en el PATH
+      #   como hace npm. Es una sola lista `&&`: la primera orden que falla la corta y el
+      #   fichero sale con su código (comprobado: `true && false && …` sale 1).
+      # · DANASA_WRAP_MEASURE_OPTIONAL=1 es la renuncia RUIDOSA que las propias pruebas
+      #   documentan para una máquina sin el motor (arriba): en Windows las medidas del motor
+      #   no se hacen y el registro lo dice; se hacen en macOS. Los gates de `typst` siguen
+      #   corriendo en los dos (el binario está en el PATH).
       - name: Tests
         if: ${{ !inputs.skip_tests }}
         shell: bash
+        env:
+          DANASA_WRAP_MEASURE_OPTIONAL: ${{ runner.os == 'Windows' && '1' || '' }}
         run: |
-          npm test
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export PATH="$PWD/node_modules/.bin:$PATH"
+            CADENA="$(mktemp)"
+            node -p "require('./package.json').scripts.test" > "$CADENA"
+            echo "npm test por bash: $(wc -c < "$CADENA") caracteres"
+            bash -e -o pipefail "$CADENA"
+          else
+            npm test
+          fi
           cargo test -p danasa-engine -p danasa-embed
 
       # Firma + notarización macOS: SOLO si el cert existe (SIGNING.md). Pasar APPLE_CERTIFICATE
