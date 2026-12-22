@@ -1,0 +1,112 @@
+name: El corrector, solo (sin compilar la app)
+
+# MONTA SOLO EL CORRECTOR (LanguageTool) COMO LO MONTA release.yml Y LE PREGUNTA (2026-12-22).
+#
+# Hasta la 0.5.0 `release.yml` montaba el corrector con seis idiomas escritos a mano mientras la
+# app pedía ocho desde julio (también alemán e italiano), y nada lo avisaba: la app calla el
+# fallo del corrector y se queda con su revisión tipográfica. Este workflow monta el corrector
+# con los mismos pasos que `release.yml` (mismo fuente privado, mismas listas de palabras, mismo
+# Java x64, misma caché) y corre `scripts/comprueba-corrector.mjs`, que lee del fuente qué idiomas
+# pide la app y le pide a cada uno que cace una falta y que no marque una frase bien escrita.
+#
+# NO compila la app, NO firma, NO crea ni toca ninguna release. Sirve para probar un cambio de la
+# receta, del guion o de las listas de palabras antes de cortar una versión.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Etiqueta, rama o SHA del fuente privado (p.ej. v0.6.0)"
+        required: true
+      sistemas:
+        description: "En qué sistemas"
+        type: choice
+        options: ["los dos", "windows", "macos"]
+        default: "los dos"
+      idiomas:
+        description: "Idiomas a montar, separados por espacios (vacío = los que el guion trae por defecto, como release.yml)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  corrector:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.sistemas == 'windows' && '["windows-latest"]' || inputs.sistemas == 'macos' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 40
+    env:
+      IDIOMAS: ${{ inputs.idiomas }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: JUAN8556/DANASA-Studio
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          lfs: false
+          persist-credentials: false
+
+      # La comprobación vive en ESTE repo (el de la receta), no en el fuente.
+      - uses: actions/checkout@v4
+        with:
+          path: .receta
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Las listas de palabras de alemán e italiano (Release assets de resources-v1, no LFS).
+      - name: Listas de palabras del corrector (Release assets, no LFS)
+        run: node scripts/fetch-resources.mjs dict-sources
+
+      - name: Rosetta 2 (jlink JDK x64 en runner arm64)
+        if: runner.os == 'macOS'
+        run: softwareupdate --install-rosetta --agree-to-license
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          architecture: x64
+      - uses: actions/cache@v4
+        with:
+          path: .cache/languagetool
+          key: lt-cache-${{ runner.os }}-${{ hashFiles('scripts/languagetool/build-sidecar.sh') }}
+
+      - name: Montar el corrector (jlink + slim)
+        shell: bash
+        run: |
+          # $IDIOMAS sin comillas a propósito: vacío = sin argumentos = los que el guion trae.
+          bash scripts/languagetool/build-sidecar.sh $IDIOMAS
+
+      - name: Lo montado
+        shell: bash
+        run: |
+          L=src-tauri/resources/languagetool
+          cat "$L/sidecar.json" | head -3 | cut -c1-200
+          echo "idiomas con recursos: $(ls "$L/lt/org/languagetool/resource" | tr '\n' ' ')"
+          echo "registro: $(grep -c '^languageClasses=' "$L/lt/META-INF/org/languagetool/language-module.properties") idiomas"
+          for f in de/hunspell/de_DE.dict de/hunspell/de_DE.dic de/hunspell/de_AT.dict de/hunspell/de_CH.dict it/hunspell/it_IT.dict; do
+            p="$L/lt/org/languagetool/resource/$f"
+            if [ -f "$p" ]; then echo "  $f · $(wc -c < "$p" | tr -d ' ') bytes · sha256 $( (sha256sum "$p" 2>/dev/null || shasum -a 256 "$p") | cut -c1-16)"; else echo "  $f · NO ESTÁ"; fi
+          done
+          for f in scripts/languagetool/dict-sources/*.gz; do echo "  lista $(basename "$f") · $(wc -c < "$f" | tr -d ' ') bytes · sha256 $( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -c1-16)"; done
+          echo "peso: lt $(du -sm "$L/lt" | cut -f1) MB · jre $(du -sm "$L/jre" | cut -f1) MB · total $(du -sm "$L" | cut -f1) MB"
+
+      - name: El corrector contesta en los idiomas que la app pide
+        shell: bash
+        run: node .receta/scripts/comprueba-corrector.mjs .
+
+      # Las reglas propias de español contra el servidor de verdad (los dos arneses del fuente;
+      # arrancan el servidor con «:» en el classpath, así que solo en macOS, como en su ci-build).
+      - name: Reglas propias de español (arneses del fuente)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          DANASA_LT_HARNESS=1 node test/estilo-lt-harness.test.mjs
+          DANASA_LT_HARNESS=1 node test/gramatica-es-qa.test.mjs
