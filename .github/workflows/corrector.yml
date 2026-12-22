@@ -50,13 +50,6 @@ jobs:
           lfs: false
           persist-credentials: false
 
-      # La comprobación vive en ESTE repo (el de la receta), no en el fuente.
-      - uses: actions/checkout@v4
-        with:
-          path: .receta
-          sparse-checkout: scripts
-          persist-credentials: false
-
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -98,9 +91,13 @@ jobs:
           for f in scripts/languagetool/dict-sources/*.gz; do echo "  lista $(basename "$f") · $(wc -c < "$f" | tr -d ' ') bytes · sha256 $( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -c1-16)"; done
           echo "peso: lt $(du -sm "$L/lt" | cut -f1) MB · jre $(du -sm "$L/jre" | cut -f1) MB · total $(du -sm "$L" | cut -f1) MB"
 
+      # La comprobación vive en ESTE repo (el de la receta), no en el fuente: se baja fuera del
+      # árbol del fuente, igual que en release.yml.
       - name: El corrector contesta en los idiomas que la app pide
         shell: bash
-        run: node .receta/scripts/comprueba-corrector.mjs .
+        run: |
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/scripts/comprueba-corrector.mjs" -o "$RUNNER_TEMP/comprueba-corrector.mjs"
+          node "$RUNNER_TEMP/comprueba-corrector.mjs" .
 
       # Las reglas propias de español contra el servidor de verdad (los dos arneses del fuente;
       # arrancan el servidor con «:» en el classpath, así que solo en macOS, como en su ci-build).
